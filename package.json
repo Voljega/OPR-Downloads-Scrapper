@@ -1,7 +1,7 @@
 {
   "name": "opr-pdf-downloader",
   "version": "1.0.0",
-  "description": "Downloads all Grimdark Future faction PDFs from One Page Rules Army Forge.",
+  "description": "Downloads faction army books, core rulebooks, resources, and short stories from One Page Rules.",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"

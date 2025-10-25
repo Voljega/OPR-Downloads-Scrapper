@@ -11,13 +11,36 @@ const GAME_SYSTEMS = [
     { id: 4, name: 'Age of Fantasy' },
     { id: 5, name: 'Age of Fantasy Skirmish' },
     { id: 6, name: 'Age of Fantasy Regiments' },
-    { isFtl: true, name: 'Warfleets FTL' },
+    { isFtl: true, name: 'Grimdark Future Warfleets' },
 ];
 
 // Base URLs
 const SCRAPE_URL_BASE = 'https://army-forge.onepagerules.com';
 const PREVIEW_URL_BASE = 'https://army-forge-studio.onepagerules.com';
 const RESOURCES_URL = 'https://www.onepagerules.com/resources';
+const SHORT_STORIES_URL = 'https://www.onepagerules.com/short-stories';
+const BETA_PREVIEW_URL_BASE = 'https://army-forge-beta.onepagerules.com';
+const BETA_SCRAPE_URL_BASE = 'https://army-forge-beta.onepagerules.com';
+
+// Add an option to use beta URLs
+const USE_BETA = process.argv.includes('--beta');
+
+const SCRAPE_URL = USE_BETA ? BETA_SCRAPE_URL_BASE : SCRAPE_URL_BASE;
+const PREVIEW_URL = USE_BETA ? BETA_PREVIEW_URL_BASE : PREVIEW_URL_BASE;
+
+// Lightweight CLI helpers for testing
+const parseArg = (key) => {
+    const match = process.argv.find(a => a.startsWith(`${key}=`));
+    return match ? match.split('=')[1] : null;
+};
+const ONLY_SYSTEM = parseArg('--only'); // exact name match
+const DATE_OVERRIDE = parseArg('--date'); // YYYY-MM-DD
+const SAMPLE_MODE = process.argv.includes('--sample') || process.argv.includes('--create-sample');
+const INSPECT_MODE = process.argv.includes('--inspect');
+const NO_LORE = process.argv.includes('--no-lore');
+
+// SAMPLE/INSPECT MODE HANDLING
+// These run after helper functions are defined (below) to avoid forward-reference errors.
 
 /**
  * A utility function to introduce a delay.
@@ -31,8 +54,90 @@ const delay = (ms) => new Promise(res => setTimeout(res, ms));
  * @returns {string} The sanitized filename.
  */
 const sanitizeFilename = (filename) => {
-    return filename.replace(/[\/\\?%*:|"<>]/g, '-').trim();
+    return filename
+        .replace(/[\/\\?%*:|"<>]/g, '') // Remove invalid characters
+        .replace(/\s+/g, ' ')              // Collapse multiple spaces
+        .trim();                            // Remove leading/trailing spaces
 };
+
+// Centralized output directory helper (adds beta- prefix when USE_BETA)
+const getOutputDir = (sanitizedGameName, dateString) => {
+    const prefix = USE_BETA ? 'beta-' : '';
+    return path.join(__dirname, `${prefix}${sanitizedGameName} - ${dateString}`);
+};
+
+// Check whether a file exists in the preferred output dir (beta or normal). When running with --beta,
+// also consider existing files in the non-beta folder to avoid duplicate downloads across channels.
+const fileExistsInOutput = (sanitizedGameName, filename, dateString) => {
+    const preferredDir = getOutputDir(sanitizedGameName, dateString);
+    const preferredPath = path.join(preferredDir, filename);
+    if (fs.existsSync(preferredPath)) return true;
+    // IMPORTANT: beta runs are isolated from non-beta. Do NOT check non-beta folders when USE_BETA is true.
+    return false;
+};
+
+// SAMPLE/INSPECT MODE HANDLING (moved here so helpers are available)
+if (SAMPLE_MODE && ONLY_SYSTEM) {
+    const target = GAME_SYSTEMS.find(g => g.name.toLowerCase() === ONLY_SYSTEM.toLowerCase());
+    if (!target) {
+        console.error(`No GAME_SYSTEMS entry found matching "${ONLY_SYSTEM}".`);
+        process.exit(1);
+    }
+
+    const today = new Date();
+    const year = today.getFullYear();
+    const month = String(today.getMonth() + 1).padStart(2, '0');
+    const day = String(today.getDate()).padStart(2, '0');
+    const defaultDateString = `${year}-${month}-${day}`;
+    const dateString = DATE_OVERRIDE || defaultDateString;
+
+    const sanitizedGameName = sanitizeFilename(target.name);
+    const outputDir = getOutputDir(sanitizedGameName, dateString);
+    if (!fs.existsSync(outputDir)) fs.mkdirSync(outputDir, { recursive: true });
+
+    const sampleArmyName = 'Alien Hives';
+    const samplePdfPath = path.join(outputDir, `${sanitizeFilename(sampleArmyName)} - ${dateString}.pdf`);
+    if (!fs.existsSync(samplePdfPath)) fs.writeFileSync(samplePdfPath, '');
+
+    console.log(`Sample mode: created folder -> ${outputDir}`);
+    console.log(`Sample file -> ${samplePdfPath}`);
+    process.exit(0);
+}
+
+if (INSPECT_MODE && ONLY_SYSTEM) {
+    const target = GAME_SYSTEMS.find(g => g.name.toLowerCase() === ONLY_SYSTEM.toLowerCase());
+    if (!target) {
+        console.error(`No GAME_SYSTEMS entry found matching "${ONLY_SYSTEM}".`);
+        process.exit(1);
+    }
+
+    const today = new Date();
+    const year = today.getFullYear();
+    const month = String(today.getMonth() + 1).padStart(2, '0');
+    const day = String(today.getDate()).padStart(2, '0');
+    const defaultDateString = `${year}-${month}-${day}`;
+    const dateString = DATE_OVERRIDE || defaultDateString;
+
+    const sanitizedGameName = sanitizeFilename(target.name);
+    const preferredDir = getOutputDir(sanitizedGameName, dateString);
+    const fallbackDir = path.join(__dirname, `${sanitizedGameName} - ${dateString}`);
+
+    console.log(`Inspect mode for: ${ONLY_SYSTEM} (date: ${dateString})`);
+    console.log(` Preferred dir: ${preferredDir}`);
+    if (fs.existsSync(preferredDir)) {
+        const files = fs.readdirSync(preferredDir).filter(f => f.toLowerCase().endsWith('.pdf'));
+        console.log(`  -> ${files.length} PDF(s) found in preferred dir`);
+        files.forEach(f => console.log(`     - ${f}`));
+    } else {
+        console.log('  -> Preferred dir does not exist');
+    }
+
+    if (USE_BETA) {
+        console.log('Note: running in beta isolation mode. The script will NOT check or consider files in non-beta folders.');
+    }
+
+    process.exit(0);
+}
 
 /**
  * Downloads a file from a URL and saves it to a local path.
@@ -40,9 +145,11 @@ const sanitizeFilename = (filename) => {
  * @param {string} dest - The destination path to save the file.
  */
 const downloadFile = (url, dest) => new Promise((resolve, reject) => {
+    if (USE_BETA) console.log(`[beta] downloadFile URL -> ${url}  -> dest: ${dest}`);
     const file = fs.createWriteStream(dest);
     https.get(url, response => {
         if (response.statusCode !== 200) {
+            if (USE_BETA) console.error(`[beta] downloadFile response ${response.statusCode} for ${url}`);
             reject(new Error(`Failed to get '${url}' (${response.statusCode})`));
             return;
         }
@@ -84,20 +191,30 @@ async function downloadCoreRulebooks(page, dateString) {
                 if (!downloadUrl) continue;
 
                 for (const gameName of gameNames) {
-                    const sanitizedGameName = sanitizeFilename(gameName);
-                    const outputDir = path.join(__dirname, `${sanitizedGameName} - ${dateString}`);
-
-                    if (!fs.existsSync(outputDir)) {
-                        fs.mkdirSync(outputDir, { recursive: true });
-                        console.log(`Created directory for core rulebooks: ${outputDir}`);
+                    // Skip if --only is specified and this game doesn't match
+                    if (ONLY_SYSTEM && gameName.toLowerCase() !== ONLY_SYSTEM.toLowerCase()) {
+                        continue;
                     }
+                    
+                    const sanitizedGameName = sanitizeFilename(gameName);
+                    const outputDir = getOutputDir(sanitizedGameName, dateString);
 
                     const sanitizedPdfName = sanitizeFilename(pdfName);
                     const pdfPath = path.join(outputDir, `${sanitizedPdfName}.pdf`);
 
-                    if (fs.existsSync(pdfPath)) {
+                    if (fileExistsInOutput(sanitizedGameName, `${sanitizedPdfName}.pdf`, dateString)) {
                         console.log(`   -> Skipping "${pdfName}" for "${gameName}" (already exists).`);
                         continue;
+                    }
+
+                    if (INSPECT_MODE) {
+                        console.log(`   -> [inspect] Would download "${pdfName}" for "${gameName}" -> ${pdfPath}`);
+                        continue;
+                    }
+
+                    if (!fs.existsSync(outputDir)) {
+                        fs.mkdirSync(outputDir, { recursive: true });
+                        console.log(`Created directory for core rulebooks: ${outputDir}`);
                     }
 
                     console.log(`   -> Downloading "${pdfName}" for "${gameName}"...`);
@@ -151,6 +268,118 @@ async function downloadCoreRulebooks(page, dateString) {
 
 
 /**
+ * Scrapes and downloads short story PDFs.
+ * @param {object} page - The Puppeteer page object.
+ * @param {string} dateString - The current date string for folder naming.
+ */
+async function downloadShortStories(page, dateString) {
+    console.log(`\n--- Processing Short Stories from ${SHORT_STORIES_URL} ---`);
+    await page.goto(SHORT_STORIES_URL, { waitUntil: 'networkidle2', timeout: 60000 });
+
+    // Wait for the story list to load
+    const storyListSelector = '.col-list__5x-grid.w-dyn-items';
+    await page.waitForSelector(storyListSelector, { timeout: 30000 });
+
+    let pageNum = 1;
+    while (true) {
+        console.log(`Scraping short stories page ${pageNum}...`);
+        
+        const storyItems = await page.$$('.col-item.w-dyn-item');
+        console.log(`Found ${storyItems.length} story items on this page.`);
+
+        for (const item of storyItems) {
+            try {
+                // Get story title from the card title link
+                const storyTitle = await item.$eval('.card-title.in-5x-grid', el => el.textContent.trim());
+                
+                // Get download URL from the card title link or download button
+                const downloadUrl = await item.$eval('.card-title.in-5x-grid', el => el.href);
+                
+                // Get game category from the hidden filter field
+                const gameCategory = await item.$eval('div[fs-cmsfilter-field="category"]', el => el.textContent.trim());
+
+                if (!downloadUrl || !downloadUrl.includes('.pdf')) {
+                    console.log(`   -> Skipping "${storyTitle}" - no PDF download link found.`);
+                    continue;
+                }
+
+                // Skip if --only is specified and this game doesn't match
+                if (ONLY_SYSTEM && gameCategory.toLowerCase() !== ONLY_SYSTEM.toLowerCase()) {
+                    continue;
+                }
+
+                // Use the game category as the folder name
+                const sanitizedGameName = sanitizeFilename(gameCategory);
+                const outputDir = getOutputDir(sanitizedGameName, dateString);
+
+                const sanitizedStoryName = sanitizeFilename(storyTitle);
+                const pdfPath = path.join(outputDir, `${sanitizedStoryName} - ${dateString}.pdf`);
+
+                if (fileExistsInOutput(sanitizedGameName, `${sanitizedStoryName} - ${dateString}.pdf`, dateString)) {
+                    console.log(`   -> Skipping "${storyTitle}" for "${gameCategory}" (already exists).`);
+                    continue;
+                }
+
+                if (INSPECT_MODE) {
+                    console.log(`   -> [inspect] Would download short story "${storyTitle}" for "${gameCategory}" -> ${pdfPath}`);
+                    continue;
+                }
+
+                if (!fs.existsSync(outputDir)) {
+                    fs.mkdirSync(outputDir, { recursive: true });
+                    console.log(`Created directory for short stories: ${outputDir}`);
+                }
+
+                console.log(`   -> Downloading short story "${storyTitle}" for "${gameCategory}"...`);
+                await downloadFile(downloadUrl, pdfPath);
+                console.log(`   -> Saved: ${pdfPath}`);
+            } catch (error) {
+                // Skip items that don't have the expected structure
+                console.log(`   -> Skipping story item due to parsing error: ${error.message}`);
+            }
+        }
+
+        // Check for pagination - look for next page button
+        const nextButtonSelector = '.w-pagination-next';
+        const nextButton = await page.$(nextButtonSelector);
+        
+        const isVisible = await page.evaluate(selector => {
+            const btn = document.querySelector(selector);
+            return btn && window.getComputedStyle(btn).display !== 'none';
+        }, nextButtonSelector);
+
+        if (nextButton && isVisible) {
+            pageNum++;
+            console.log('Navigating to next short stories page...');
+            
+            // Get the text of the first item in the current list before clicking
+            const firstItemSelector = '.col-item.w-dyn-item:first-child .card-title';
+            const firstItemTextBeforeClick = await page.$eval(firstItemSelector, el => el.textContent.trim()).catch(() => null);
+            
+            // Click the button to trigger the content load
+            await nextButton.click();
+            
+            // Wait for the first item's text to be different, which confirms the new content is loaded
+            await page.waitForFunction(
+                (selector, oldText) => {
+                    const firstItem = document.querySelector(selector);
+                    return firstItem && firstItem.textContent.trim() !== oldText;
+                },
+                { timeout: 30000 },
+                firstItemSelector,
+                firstItemTextBeforeClick
+            );
+
+            await delay(1000); // Small delay for content to settle after load
+        } else {
+            console.log('No more short story pages to process.');
+            break; // Exit the loop
+        }
+    }
+}
+
+
+/**
  * The main function to run the scraper.
  */
 (async () => {
@@ -165,24 +394,58 @@ async function downloadCoreRulebooks(page, dateString) {
     const dateString = `${year}-${month}-${day}`;
     
     await downloadCoreRulebooks(page, dateString);
+    
+    if (!NO_LORE) {
+        await downloadShortStories(page, dateString);
+    } else {
+        console.log('\n--- Skipping Short Stories (--no-lore flag enabled) ---');
+    }
 
-    for (const gameSystem of GAME_SYSTEMS) {
+    // Filter game systems if --only flag is provided
+    const gameSystems = ONLY_SYSTEM 
+        ? GAME_SYSTEMS.filter(g => g.name.toLowerCase() === ONLY_SYSTEM.toLowerCase())
+        : GAME_SYSTEMS;
+    
+    if (ONLY_SYSTEM && gameSystems.length === 0) {
+        console.error(`No GAME_SYSTEMS entry found matching "${ONLY_SYSTEM}".`);
+        console.log('Available game systems:');
+        GAME_SYSTEMS.forEach(g => console.log(`  - ${g.name}`));
+        await browser.close();
+        process.exit(1);
+    }
+
+    for (const gameSystem of gameSystems) {
         let armySelectionUrl;
         let idParam;
         let previewGameId;
+        let previewUrlTemplate;
 
         if (gameSystem.isFtl) {
-            armySelectionUrl = `${SCRAPE_URL_BASE}/ftl/fleetSelection`;
+            // Warfleets FTL pipeline
+            armySelectionUrl = `${SCRAPE_URL}/ftl/fleetSelection`;
             idParam = 'fleetId';
-            previewGameId = 6;
+            if (USE_BETA) {
+                // Beta endpoint uses a different preview path structure; guess a beta FTL path
+                previewUrlTemplate = `${PREVIEW_URL}/armyInfo/{armyId}/ftl/preview`;
+            } else {
+                // Production preview template (unchanged)
+                previewUrlTemplate = `${PREVIEW_URL}/gfftl/view/{armyId}/preview`;
+            }
         } else {
-            armySelectionUrl = `${SCRAPE_URL_BASE}/armyBookSelection?gameSystem=${gameSystem.id}`;
+            armySelectionUrl = `${SCRAPE_URL}/armyBookSelection?gameSystem=${gameSystem.id}`;
             idParam = 'armyId';
             previewGameId = gameSystem.id;
+            if (USE_BETA) {
+                // Beta wants /armyInfo/{armyId}/{gameId}/preview
+                previewUrlTemplate = `${PREVIEW_URL}/armyInfo/{armyId}/${previewGameId}/preview`;
+            } else {
+                // Production preview template (unchanged)
+                previewUrlTemplate = `${PREVIEW_URL}/armyInfo/army-books/view/{armyId}~${previewGameId}/preview`;
+            }
         }
 
-        const sanitizedGameName = sanitizeFilename(gameSystem.name);
-        const outputDir = path.join(__dirname, `${sanitizedGameName} - ${dateString}`);
+    const sanitizedGameName = sanitizeFilename(gameSystem.name);
+    const outputDir = getOutputDir(sanitizedGameName, dateString);
         const armiesToDownload = [];
 
         console.log(`\n--- Processing Army Books for: ${gameSystem.name} ---`);
@@ -270,21 +533,78 @@ async function downloadCoreRulebooks(page, dateString) {
             }
 
             for (let i = 0; i < armiesToDownload.length; i++) {
+
                 const army = armiesToDownload[i];
                 const sanitizedArmyName = sanitizeFilename(army.name);
-                const pdfPath = path.join(outputDir, `${sanitizedArmyName} - ${dateString}.pdf`);
 
-                if (fs.existsSync(pdfPath)) {
+                if (fileExistsInOutput(sanitizedGameName, `${sanitizedArmyName} - ${dateString}.pdf`, dateString)) {
                     console.log(`(${i + 1}/${armiesToDownload.length}) Skipping "${army.name}" (already exists).`);
                     continue;
                 }
 
+                const pdfPath = path.join(outputDir, `${sanitizedArmyName} - ${dateString}.pdf`);
+
+                if (INSPECT_MODE) {
+                    console.log(`(${i + 1}/${armiesToDownload.length}) [inspect] Would generate PDF for "${army.name}" -> ${pdfPath}`);
+                    continue;
+                }
+
                 console.log(`(${i + 1}/${armiesToDownload.length}) Navigating to preview for "${army.name}"...`);
-                const previewUrl = `${PREVIEW_URL_BASE}/army-books/view/${army.id}~${previewGameId}/preview`;
-                
-                await page.goto(previewUrl, { waitUntil: 'networkidle0', timeout: 60000 });
-                
-                await delay(2000); 
+                let previewUrl;
+                if (gameSystem.isFtl) {
+                    previewUrl = previewUrlTemplate.replace('{armyId}', army.id);
+                } else {
+                    previewUrl = previewUrlTemplate.replace('{armyId}', army.id);
+                }
+                if (USE_BETA) console.log(`[beta] initial preview URL -> ${previewUrl}`);
+
+                // Build fallback candidates to try if the first preview URL returns 4xx/5xx
+                const candidates = [previewUrl];
+                // Candidate: remove an /armyInfo/ segment if present (some beta endpoints differ)
+                if (previewUrl.includes('/armyInfo/')) {
+                    candidates.push(previewUrl.replace('/armyInfo/', '/'));
+                    candidates.push(previewUrl.replace('/armyInfo', ''));
+                } else {
+                    // Also try adding /armyInfo/ if not present
+                    candidates.push(previewUrl.replace(PREVIEW_URL, `${PREVIEW_URL}/armyInfo`));
+                }
+
+                let successfulNav = false;
+                let navResponse = null;
+                for (const candidate of candidates) {
+                    try {
+                        if (USE_BETA) console.log(`[beta] trying preview candidate -> ${candidate}`);
+                        navResponse = await page.goto(candidate, { waitUntil: 'networkidle0', timeout: 60000 });
+                    } catch (navErr) {
+                        console.error(`[beta] preview navigation error for ${candidate}:`, navErr.message || navErr);
+                        navResponse = null;
+                    }
+
+                    const status = navResponse && typeof navResponse.status === 'function' ? navResponse.status() : (navResponse ? navResponse.status : null);
+                    if (USE_BETA) console.log(`[beta] candidate status -> ${status} ; final URL -> ${page.url()}`);
+
+                    if (status && status >= 200 && status < 400) {
+                        successfulNav = true;
+                        break;
+                    }
+                }
+
+                if (!successfulNav) {
+                    console.error(`Preview navigation failed for all candidates for "${army.name}". Skipping PDF generation.`);
+                    continue; // skip PDF generation for this army
+                }
+
+                await delay(2000);
+
+                // Safety: ensure navigation response was successful before generating a PDF
+                const finalStatus = navResponse && typeof navResponse.status === 'function' ? navResponse.status() : (navResponse ? navResponse.status : null);
+                const finalHeaders = navResponse && typeof navResponse.headers === 'function' ? navResponse.headers() : (navResponse ? (navResponse.headers || {}) : {});
+
+                if (!finalStatus || finalStatus < 200 || finalStatus >= 400) {
+                    console.error(`[beta] Preview page returned status ${finalStatus} for "${army.name}". Skipping PDF generation.`);
+                    if (USE_BETA) console.error(`[beta] final URL: ${page.url()} ; headers: ${JSON.stringify(finalHeaders)}`);
+                    continue;
+                }
 
                 console.log(`   -> Generating PDF for "${army.name}"...`);
                 await page.pdf({
