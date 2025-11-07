@@ -310,12 +310,12 @@ async function downloadShortStories(page, dateString) {
 
                 // Use the game category as the folder name
                 const sanitizedGameName = sanitizeFilename(gameCategory);
-                const outputDir = getOutputDir(sanitizedGameName, dateString);
+                const outputDir = path.join(getOutputDir(sanitizedGameName, dateString), `Short Stories - ${dateString}`);
 
                 const sanitizedStoryName = sanitizeFilename(storyTitle);
                 const pdfPath = path.join(outputDir, `${sanitizedStoryName} - ${dateString}.pdf`);
 
-                if (fileExistsInOutput(sanitizedGameName, `${sanitizedStoryName} - ${dateString}.pdf`, dateString)) {
+                if (fileExistsInOutput(outputDir, `${sanitizedStoryName} - ${dateString}.pdf`, dateString)) {
                     console.log(`   -> Skipping "${storyTitle}" for "${gameCategory}" (already exists).`);
                     continue;
                 }
@@ -526,23 +526,25 @@ async function downloadShortStories(page, dateString) {
             
             console.log(`\nDiscovery complete. Total army books to download for ${gameSystem.name}: ${armiesToDownload.length}`);
             if (armiesToDownload.length === 0) continue;
-
-            if (!fs.existsSync(outputDir)) {
-                fs.mkdirSync(outputDir, { recursive: true });
-                console.log(`Created directory: ${outputDir}`);
+			
+			const subArmyBooksPath = path.join(outputDir, `Army Books - ${dateString}`);
+            if (!fs.existsSync(subArmyBooksPath)) {
+                fs.mkdirSync(subArmyBooksPath, { recursive: true });
+                console.log(`Created directory: ${subArmyBooksPath}`);
             }
 
             for (let i = 0; i < armiesToDownload.length; i++) {
 
                 const army = armiesToDownload[i];
                 const sanitizedArmyName = sanitizeFilename(army.name);
-
-                if (fileExistsInOutput(sanitizedGameName, `${sanitizedArmyName} - ${dateString}.pdf`, dateString)) {
+				
+				
+                if (fileExistsInOutput(subArmyBooksPath, `${sanitizedArmyName} - ${dateString}.pdf`, dateString)) {
                     console.log(`(${i + 1}/${armiesToDownload.length}) Skipping "${army.name}" (already exists).`);
                     continue;
                 }
 
-                const pdfPath = path.join(outputDir, `${sanitizedArmyName} - ${dateString}.pdf`);
+                const pdfPath = path.join(subArmyBooksPath, `${sanitizedArmyName} - ${dateString}.pdf`);
 
                 if (INSPECT_MODE) {
                     console.log(`(${i + 1}/${armiesToDownload.length}) [inspect] Would generate PDF for "${army.name}" -> ${pdfPath}`);
